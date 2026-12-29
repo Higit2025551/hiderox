@@ -137,6 +137,9 @@ def check_vt(ioc: str, ioc_type: str) -> int:
 
 def check_otx(ioc: str, ioc_type: str) -> int:
     print("\n--- [ AlienVault OTX ] ---")
+    if ioc_type == "ip" and not is_public_ipv4(ioc):
+        print("OTX: Skipped (private/non-routable IP)")
+        return 0
     if not OTX_KEY:
         print("No OTX_KEY found")
         return 0
