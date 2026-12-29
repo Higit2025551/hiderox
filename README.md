@@ -16,6 +16,7 @@ Built for SOC analysts, threat intelligence researchers, and incident responders
   * **Shodan:** IP enrichment - country, city, open ports, and known vulnerabilities (CVEs).
 * **Automated Verdict & Denylist Logging:** Aggregates cross-feed telemetry into a clear triage recommendation and automatically logs confirmed malicious indicators to `blocked.txt`.
 * **Tor Hostname Escalation:** If Shodan shows a Tor hostname and AbuseIPDB confidence is 50% or higher, the verdict escalates straight to `MALICIOUS - BLOCK`, even when VirusTotal has no verdict. Tuned after testing against a real Hajime report where the delivery URL scored only 56% on AbuseIPDB.
+* **VirusTotal Threshold:** 5 or more malicious engines escalates to `MALICIOUS - BLOCK`; 1-4 stays `SUSPICIOUS - MONITOR` to avoid false positives from a single noisy engine. Lowered from 10 after a Mozi delivery URL with 8 malicious detections was under-classified.
 
 ---
 

@@ -177,9 +177,9 @@ def save_blocked(ioc, ioc_type, vt_mal, abuse_score):
 
 def show_verdict(vt_mal, fox_found, otx_pulses, abuse_score, ioc, shodan_vulns=0, is_tor=False):
     print("\n================ FINAL VERDICT ================")
-    if vt_mal >= 10 or abuse_score >= 80 or (vt_mal >= 5 and fox_found) or (abuse_score >= 50 and is_tor):
+    if vt_mal >= 5 or abuse_score >= 80 or (vt_mal >= 5 and fox_found) or (abuse_score >= 50 and is_tor):
         print(f"VERDICT: MALICIOUS - BLOCK {ioc}")
-        print("Reason: AbuseIPDB 50%+ on Tor hostname" if (is_tor and abuse_score >= 50 and vt_mal < 10) else "Reason: High malicious score across multiple engines")
+        print("Reason: AbuseIPDB 50%+ on Tor hostname" if (is_tor and abuse_score >= 50 and vt_mal < 5) else "Reason: High malicious score across multiple engines")
         save_blocked(ioc, detect_type(ioc), vt_mal, abuse_score)
     elif vt_mal >= 1 or abuse_score >= 20 or fox_found or otx_pulses >= 10 or shodan_vulns >= 1:
         print(f"VERDICT: SUSPICIOUS - MONITOR {ioc}")
