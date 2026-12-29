@@ -257,8 +257,25 @@ def check_shodan(ip: str) -> tuple[int, bool]:
             print("Shodan: No host data found")
             return 0, False
         if r.status_code != 200:
-            print(f"Shodan Error: HTTP {r.status_code}")
-            return 0, False
+            print(f"Shodan API: HTTP {r.status_code}, trying InternetDB...")
+            r2 = SESSION.get(f"https://internetdb.shodan.io/{ip}", timeout=15)
+            if r2.status_code == 404:
+                print("Shodan: No host data found")
+                return 0, False
+            if r2.status_code != 200:
+                print(f"InternetDB Error: HTTP {r2.status_code}")
+                return 0, False
+            d2 = r2.json()
+            hostnames = d2.get("hostnames") or []
+            vulns = d2.get("vulns") or []
+            tags = d2.get("tags") or []
+            ports = d2.get("ports") or []
+            is_tor = any("tor" in h.lower() for h in hostnames) or "tor" in tags
+            print(f"Hostnames: {hostnames}")
+            print(f"Open Ports: {ports}")
+            print(f"Tags: {tags}")
+            print(f"Vulns: {vulns if vulns else 'None found'}")
+            return len(ports), is_tor
 
         d = r.json()
         hostnames = d.get("hostnames") or []
