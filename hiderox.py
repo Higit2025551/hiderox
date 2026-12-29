@@ -2,6 +2,7 @@ import base64
 import ipaddress
 import os
 import re
+import socket
 from datetime import datetime
 from urllib.parse import quote, urlparse
 
@@ -72,6 +73,19 @@ def extract_ip_from_url(url: str) -> str | None:
     if hostname and is_valid_ipv4(hostname):
         return hostname
     return None
+
+
+def resolve_domain(hostname: str) -> str | None:
+    if not hostname:
+        return None
+    if is_valid_ipv4(hostname):
+        return hostname
+    try:
+        ip = socket.gethostbyname(hostname)
+        return ip if is_valid_ipv4(ip) else None
+    except OSError:
+        print(f"DNS: Could not resolve {hostname}")
+        return None
 
 
 def check_vt(ioc: str, ioc_type: str) -> int:
@@ -348,7 +362,15 @@ def main() -> None:
         otx_pulses = check_otx(ioc, ioc_type)
         fox_found = check_threatfox(ioc)
 
-        target_ip = ioc if ioc_type == "ip" else (extract_ip_from_url(ioc) if ioc_type == "url" else None)
+        target_ip = None
+        if ioc_type == "ip":
+            target_ip = ioc
+        elif ioc_type == "url":
+            target_ip = extract_ip_from_url(ioc) or resolve_domain(urlparse(ioc).hostname or "")
+        elif ioc_type == "domain":
+            target_ip = resolve_domain(ioc)
+        if target_ip and ioc_type != "ip":
+            print(f"[*] Resolved IP: {target_ip}")
         if target_ip:
             abuse_score = check_abuse(target_ip)
             shodan_vulns, is_tor = check_shodan(target_ip)
