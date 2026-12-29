@@ -202,7 +202,7 @@ def check_threatfox(ioc: str) -> int:
                 f"Type: {item.get('threat_type')} | "
                 f"Confidence: {item.get('confidence_level')}%"
             )
-        return len(data)
+        return max((int(i.get('confidence_level') or 0) for i in data), default=0)
     except requests.RequestException as e:
         print(f"ThreatFox Error: {e}")
         return 0
@@ -324,6 +324,9 @@ def show_verdict(
             reason = "ThreatFox confirmed with VT detections"
         print(f"Reason: {reason}")
         save_blocked(ioc, ioc_type, vt_mal, abuse_score)
+    elif fox_found >= 90:
+        print(f"VERDICT: MALICIOUS - BLOCK {ioc}")
+        print(f"Reason: ThreatFox high confidence ({fox_found}%)")
     elif (
         vt_mal >= 1
         or abuse_score >= 20
@@ -354,6 +357,11 @@ def main() -> None:
             continue
 
         ioc = refang_ioc(raw_input)
+        fox_ioc = ioc
+        m = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+):\d+", ioc)
+        if m:
+            ioc = m.group(1)
+            print(f"[*] IP:port detected, checking IP: {ioc}")
         ioc_type = detect_type(ioc)
         if ioc_type == "unknown":
             print(f"\n[!] Unrecognized IOC format: {ioc}")
@@ -363,7 +371,7 @@ def main() -> None:
 
         vt_mal = check_vt(ioc, ioc_type)
         otx_pulses = check_otx(ioc, ioc_type)
-        fox_found = check_threatfox(ioc)
+        fox_found = check_threatfox(fox_ioc)
 
         target_ip = None
         if ioc_type == "ip":
