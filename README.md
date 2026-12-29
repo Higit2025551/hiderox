@@ -15,6 +15,7 @@ Built for SOC analysts, threat intelligence researchers, and incident responders
   * **AbuseIPDB:** IP abuse confidence scoring and historical reporting context.
   * **Shodan:** IP enrichment - country, city, open ports, and known vulnerabilities (CVEs).
 * **Automated Verdict & Denylist Logging:** Aggregates cross-feed telemetry into a clear triage recommendation and automatically logs confirmed malicious indicators to `blocked.txt`.
+* **Tor Hostname Escalation:** If Shodan shows a Tor hostname and AbuseIPDB confidence is 50% or higher, the verdict escalates straight to `MALICIOUS - BLOCK`, even when VirusTotal has no verdict. Tuned after testing against a real Hajime report where the delivery URL scored only 56% on AbuseIPDB.
 
 ---
 
@@ -61,4 +62,15 @@ AbuseIPDB: Score 100% | Reports 1991
 Shodan: Nigeria, Osogbo | Ports [995, 587, 143, 80, 22, 443, 21116]
 Shodan Vulns: CVE-2023-44487, CVE-2025-23419
 VERDICT: MALICIOUS - BLOCK
+```
+
+A Hajime delivery URL on a Tor hostname, silent on VirusTotal, OTX and ThreatFox:
+
+```
+IOC: http://66.212.187.209:40514/.i
+VirusTotal: Malicious 0 | Harmless 0
+AbuseIPDB: Score 56% | Reports 20
+Shodan: United States, Washington | Hostname 66.212.187.209.tor.pathcom.com
+VERDICT: MALICIOUS - BLOCK
+Reason: AbuseIPDB 50%+ on Tor hostname
 ```
