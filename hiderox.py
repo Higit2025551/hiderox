@@ -158,6 +158,7 @@ def check_shodan(ioc):
         print(f"OS: {d.get('os')}")
         print(f"Open Ports: {d.get('ports')}")
         print(f"Hostnames: {d.get('hostnames')}")
+        globals()["is_tor_host"] = any("tor" in h.lower() for h in d.get("hostnames", []))
         vulns = list(d.get("vulns", []))
         print(f"Vulns: {vulns[:10] if vulns else 'None found'}")
         return len(vulns)
@@ -174,11 +175,11 @@ def save_blocked(ioc, ioc_type, vt_mal, abuse_score):
     except Exception as e:
         print(f"Could not save to blocked.txt: {e}")
 
-def show_verdict(vt_mal, fox_found, otx_pulses, abuse_score, ioc, shodan_vulns=0):
+def show_verdict(vt_mal, fox_found, otx_pulses, abuse_score, ioc, shodan_vulns=0, is_tor=False):
     print("\n================ FINAL VERDICT ================")
-    if vt_mal >= 10 or abuse_score >= 80 or (vt_mal >= 5 and fox_found):
+    if vt_mal >= 10 or abuse_score >= 80 or (vt_mal >= 5 and fox_found) or (abuse_score >= 50 and is_tor):
         print(f"VERDICT: MALICIOUS - BLOCK {ioc}")
-        print("Reason: High malicious score across multiple engines")
+        print("Reason: AbuseIPDB 50%+ on Tor hostname" if (is_tor and abuse_score >= 50 and vt_mal < 10) else "Reason: High malicious score across multiple engines")
         save_blocked(ioc, detect_type(ioc), vt_mal, abuse_score)
     elif vt_mal >= 1 or abuse_score >= 20 or fox_found or otx_pulses >= 10 or shodan_vulns >= 1:
         print(f"VERDICT: SUSPICIOUS - MONITOR {ioc}")
@@ -202,6 +203,7 @@ def main():
         if not ioc:
             continue
         print(f"\n[*] IOC: {ioc} | Type: {detect_type(ioc)}")
+        globals()["is_tor_host"] = False
         vt_mal = check_vt(ioc)
         otx_pulses = check_otx(ioc)
         fox_found = check_threatfox(ioc)
@@ -209,7 +211,7 @@ def main():
         ip_ioc = m.group(0) if detect_type(ioc) == "url" and m else ioc
         abuse_score = check_abuse(ip_ioc)
         shodan_vulns = check_shodan(ip_ioc)
-        show_verdict(vt_mal, fox_found, otx_pulses, abuse_score, ioc, shodan_vulns)
+        show_verdict(vt_mal, fox_found, otx_pulses, abuse_score, ioc, shodan_vulns, globals().get("is_tor_host", False))
         print("\n" + "-" * 50)
 
 if __name__ == "__main__":
