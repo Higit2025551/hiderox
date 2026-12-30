@@ -4,20 +4,49 @@ import os
 import re
 import socket
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote, urlparse
 
 import requests
 
-# Load .env variables without external dependencies
-try:
-    with open(".env", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip().strip("'\""))
-except FileNotFoundError:
-    pass
+_DOMAIN_LABEL_RE = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+_TLD_RE = re.compile(r"^(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{2,59})$")
+
+
+def load_env(env_path: str | Path | None = None) -> None:
+    """Load key=value pairs from .env without external dependencies."""
+    candidates: list[Path] = []
+    if env_path is not None:
+        candidates.append(Path(env_path))
+    else:
+        cwd_env = Path(".env")
+        script_env = Path(__file__).resolve().parent / ".env"
+        candidates.append(cwd_env)
+        if script_env.resolve() != cwd_env.resolve():
+            candidates.append(script_env)
+
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    if k.startswith("export "):
+                        k = k[7:].strip()
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                        v = v[1:-1]
+                    if k:
+                        os.environ.setdefault(k, v)
+            return
+        except OSError:
+            continue
+
+
+load_env()
 
 VT_KEY = os.environ.get("VT_API_KEY")
 OTX_KEY = os.environ.get("OTX_KEY")
@@ -30,12 +59,14 @@ SESSION.headers.update({"User-Agent": "Hiderox-IOC-Enrichment/1.1"})
 
 
 def refang_ioc(raw: str) -> str:
-    """Normalize defanged indicators (e.g., hxxp://evil[.]com) into standard format."""
+    """Normalize defanged indicators (e.g., hxxp[:]//evil[.]com) into standard format."""
     cleaned = raw.strip()
+    cleaned = cleaned.replace("[://]", "://").replace("(://)", "://")
+    cleaned = cleaned.replace("[:]", ":").replace("(:)", ":")
+    cleaned = cleaned.replace("[.]", ".").replace("(.)", ".")
+    cleaned = cleaned.replace("[/]", "/")
     cleaned = re.sub(r"^hxxps://", "https://", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^hxxp://", "http://", cleaned, flags=re.IGNORECASE)
-    cleaned = cleaned.replace("[.]", ".").replace("(.)", ".")
-    cleaned = cleaned.replace("[:]", ":")
     return cleaned
 
 
@@ -50,9 +81,33 @@ def is_valid_ipv4(value: str) -> bool:
 def is_public_ipv4(value: str) -> bool:
     try:
         ip_obj = ipaddress.IPv4Address(value)
-        return ip_obj.is_global
+        return ip_obj.is_global and not ip_obj.is_multicast
     except ValueError:
         return False
+
+
+def is_valid_domain(value: str) -> bool:
+    candidate = value.rstrip(".")
+    if not candidate or len(candidate) > 253 or "." not in candidate:
+        return False
+    labels = candidate.split(".")
+    if len(labels) < 2:
+        return False
+    if not all(_DOMAIN_LABEL_RE.match(label) for label in labels):
+        return False
+    return bool(_TLD_RE.match(labels[-1]))
+
+
+def split_ip_port(ioc: str) -> tuple[str, int | None]:
+    """Split a valid IPv4:port indicator into (ip, port), or return (ioc, None)."""
+    m = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+):(\d+)", ioc)
+    if not m:
+        return ioc, None
+    ip_part, port_str = m.group(1), m.group(2)
+    port = int(port_str)
+    if is_valid_ipv4(ip_part) and 1 <= port <= 65535:
+        return ip_part, port
+    return ioc, None
 
 
 def detect_type(ioc: str) -> str:
@@ -61,15 +116,25 @@ def detect_type(ioc: str) -> str:
     if re.match(r"^(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$", ioc):
         return "hash"
     if ioc.lower().startswith(("http://", "https://")):
-        return "url"
-    if "." in ioc and " " not in ioc and "/" not in ioc:
+        if " " in ioc:
+            return "unknown"
+        try:
+            parsed = urlparse(ioc)
+            _ = parsed.port
+        except ValueError:
+            return "unknown"
+        return "url" if parsed.hostname else "unknown"
+    if is_valid_domain(ioc):
         return "domain"
     return "unknown"
 
 
 def extract_ip_from_url(url: str) -> str | None:
     """Extract and validate an IPv4 host from a URL if present."""
-    hostname = urlparse(url).hostname
+    try:
+        hostname = urlparse(url).hostname
+    except ValueError:
+        return None
     if hostname and is_valid_ipv4(hostname):
         return hostname
     return None
@@ -94,12 +159,13 @@ def check_vt(ioc: str, ioc_type: str) -> int:
         print("No VT_API_KEY found")
         return 0
 
+    encoded = quote(ioc, safe="")
     if ioc_type == "ip":
-        url = f"https://www.virustotal.com/api/v3/ip_addresses/{ioc}"
+        url = f"https://www.virustotal.com/api/v3/ip_addresses/{encoded}"
     elif ioc_type == "domain":
-        url = f"https://www.virustotal.com/api/v3/domains/{ioc}"
+        url = f"https://www.virustotal.com/api/v3/domains/{encoded}"
     elif ioc_type == "hash":
-        url = f"https://www.virustotal.com/api/v3/files/{ioc}"
+        url = f"https://www.virustotal.com/api/v3/files/{encoded}"
     elif ioc_type == "url":
         uid = base64.urlsafe_b64encode(ioc.encode()).decode().strip("=")
         url = f"https://www.virustotal.com/api/v3/urls/{uid}"
@@ -119,18 +185,22 @@ def check_vt(ioc: str, ioc_type: str) -> int:
             print(f"VirusTotal Error: HTTP {r.status_code}")
             return 0
 
+        payload = r.json()
+        if not isinstance(payload, dict):
+            print("VirusTotal Error: Unexpected response format")
+            return 0
         stats = (
-            r.json()
-            .get("data", {})
-            .get("attributes", {})
-            .get("last_analysis_stats", {})
+            ((payload.get("data") or {}).get("attributes") or {}).get(
+                "last_analysis_stats"
+            )
+            or {}
         )
-        malicious = stats.get("malicious", 0)
-        suspicious = stats.get("suspicious", 0)
-        harmless = stats.get("harmless", 0)
+        malicious = int(stats.get("malicious") or 0)
+        suspicious = int(stats.get("suspicious") or 0)
+        harmless = int(stats.get("harmless") or 0)
         print(f"Malicious: {malicious} | Suspicious: {suspicious} | Harmless: {harmless}")
         return malicious
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         print(f"VirusTotal Error: {e}")
         return 0
 
@@ -162,12 +232,15 @@ def check_otx(ioc: str, ioc_type: str) -> int:
             return 0
 
         d = r.json()
-        pulses = d.get("pulse_info", {}).get("count", 0)
+        if not isinstance(d, dict):
+            print("OTX Error: Unexpected response format")
+            return 0
+        pulses = int((d.get("pulse_info") or {}).get("count") or 0)
         print(f"Pulses: {pulses} | Reputation: {d.get('reputation', 0)}")
         if d.get("country_name"):
             print(f"Country: {d.get('country_name')}")
         return pulses
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         print(f"OTX Error: {e}")
         return 0
 
@@ -190,20 +263,31 @@ def check_threatfox(ioc: str) -> int:
             return 0
 
         d = r.json()
+        if not isinstance(d, dict):
+            print("ThreatFox Error: Unexpected response format")
+            return 0
         if d.get("query_status") != "ok":
             print("Not found in ThreatFox")
             return 0
 
-        data = d.get("data") or []
+        data = d.get("data")
+        if not isinstance(data, list) or not data:
+            print("Not found in ThreatFox")
+            return 0
         print(f"Found: {len(data)} result(s)")
         for item in data[:3]:
+            if not isinstance(item, dict):
+                continue
             print(
                 f"Malware: {item.get('malware_printable')} | "
                 f"Type: {item.get('threat_type')} | "
                 f"Confidence: {item.get('confidence_level')}%"
             )
-        return max((int(i.get('confidence_level') or 0) for i in data), default=0)
-    except requests.RequestException as e:
+        return max(
+            (int(i.get("confidence_level") or 0) for i in data if isinstance(i, dict)),
+            default=0,
+        )
+    except (requests.RequestException, ValueError) as e:
         print(f"ThreatFox Error: {e}")
         return 0
 
@@ -228,14 +312,51 @@ def check_abuse(ip: str) -> int:
             print(f"AbuseIPDB Error: HTTP {r.status_code}")
             return 0
 
-        d = r.json().get("data", {})
-        score = d.get("abuseConfidenceScore", 0)
+        payload = r.json()
+        if not isinstance(payload, dict):
+            print("AbuseIPDB Error: Unexpected response format")
+            return 0
+        d = payload.get("data") or {}
+        if not isinstance(d, dict):
+            print("AbuseIPDB Error: Unexpected response format")
+            return 0
+        score = int(d.get("abuseConfidenceScore") or 0)
         print(f"Abuse Score: {score}% | Reports: {d.get('totalReports', 0)}")
         print(f"Country: {d.get('countryCode')} | ISP: {d.get('isp')}")
         return score
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         print(f"AbuseIPDB Error: {e}")
         return 0
+
+
+def _is_tor_indicator(hostnames: list, tags: list) -> bool:
+    return any("tor" in str(h).lower() for h in hostnames) or any(
+        str(t).lower() == "tor" for t in tags
+    )
+
+
+def _check_shodan_internetdb(ip: str) -> tuple[int, bool]:
+    r2 = SESSION.get(f"https://internetdb.shodan.io/{ip}", timeout=15)
+    if r2.status_code == 404:
+        print("Shodan: No host data found")
+        return 0, False
+    if r2.status_code != 200:
+        print(f"InternetDB Error: HTTP {r2.status_code}")
+        return 0, False
+    d2 = r2.json()
+    if not isinstance(d2, dict):
+        print("InternetDB Error: Unexpected response format")
+        return 0, False
+    hostnames = d2.get("hostnames") or []
+    vulns = list(d2.get("vulns") or [])
+    tags = d2.get("tags") or []
+    ports = d2.get("ports") or []
+    is_tor = _is_tor_indicator(hostnames, tags)
+    print(f"Hostnames: {hostnames}")
+    print(f"Open Ports: {ports}")
+    print(f"Tags: {tags}")
+    print(f"Vulns: {vulns[:10] if vulns else 'None found'}")
+    return len(vulns), is_tor
 
 
 def check_shodan(ip: str) -> tuple[int, bool]:
@@ -243,11 +364,12 @@ def check_shodan(ip: str) -> tuple[int, bool]:
     if not is_public_ipv4(ip):
         print("Shodan: Skipped (private/non-routable IP)")
         return 0, False
-    if not SHODAN_KEY:
-        print("No SHODAN_API_KEY found in .env")
-        return 0, False
 
     try:
+        if not SHODAN_KEY:
+            print("No SHODAN_API_KEY found in .env, using InternetDB...")
+            return _check_shodan_internetdb(ip)
+
         r = SESSION.get(
             f"https://api.shodan.io/shodan/host/{ip}",
             params={"key": SHODAN_KEY},
@@ -258,29 +380,16 @@ def check_shodan(ip: str) -> tuple[int, bool]:
             return 0, False
         if r.status_code != 200:
             print(f"Shodan API: HTTP {r.status_code}, trying InternetDB...")
-            r2 = SESSION.get(f"https://internetdb.shodan.io/{ip}", timeout=15)
-            if r2.status_code == 404:
-                print("Shodan: No host data found")
-                return 0, False
-            if r2.status_code != 200:
-                print(f"InternetDB Error: HTTP {r2.status_code}")
-                return 0, False
-            d2 = r2.json()
-            hostnames = d2.get("hostnames") or []
-            vulns = d2.get("vulns") or []
-            tags = d2.get("tags") or []
-            ports = d2.get("ports") or []
-            is_tor = any("tor" in h.lower() for h in hostnames) or "tor" in tags
-            print(f"Hostnames: {hostnames}")
-            print(f"Open Ports: {ports}")
-            print(f"Tags: {tags}")
-            print(f"Vulns: {vulns if vulns else 'None found'}")
-            return len(ports), is_tor
+            return _check_shodan_internetdb(ip)
 
         d = r.json()
+        if not isinstance(d, dict):
+            print("Shodan Error: Unexpected response format")
+            return 0, False
         hostnames = d.get("hostnames") or []
         vulns = list(d.get("vulns") or [])
-        is_tor = any("tor" in h.lower() for h in hostnames)
+        tags = d.get("tags") or []
+        is_tor = _is_tor_indicator(hostnames, tags)
 
         print(f"Org: {d.get('org')} | ISP: {d.get('isp')}")
         print(f"Country: {d.get('country_name')} | City: {d.get('city')}")
@@ -289,24 +398,33 @@ def check_shodan(ip: str) -> tuple[int, bool]:
         print(f"Hostnames: {hostnames}")
         print(f"Vulns: {vulns[:10] if vulns else 'None found'}")
         return len(vulns), is_tor
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         print(f"Shodan Error: {e}")
         return 0, False
 
 
-def save_blocked(ioc: str, ioc_type: str, vt_mal: int, abuse_score: int) -> None:
+def save_blocked(
+    ioc: str,
+    ioc_type: str,
+    vt_mal: int,
+    abuse_score: int,
+    fox_conf: int = 0,
+) -> None:
     try:
         if os.path.exists("blocked.txt"):
             with open("blocked.txt", encoding="utf-8") as f:
-                if any(f"| {ioc} |" in line for line in f):
-                    print("Already logged in blocked.txt")
-                    return
+                for line in f:
+                    parts = [part.strip() for part in line.split("|")]
+                    if len(parts) >= 3 and parts[2] == ioc:
+                        print("Already logged in blocked.txt")
+                        return
 
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open("blocked.txt", "a", encoding="utf-8") as f:
             f.write(
                 f"{now} | {ioc_type} | {ioc} | "
-                f"VT Malicious: {vt_mal} | AbuseIPDB: {abuse_score}%\n"
+                f"VT Malicious: {vt_mal} | AbuseIPDB: {abuse_score}% | "
+                f"ThreatFox: {fox_conf}%\n"
             )
         print("Saved to blocked.txt")
     except OSError as e:
@@ -322,14 +440,15 @@ def show_verdict(
     abuse_score: int,
     shodan_vulns: int = 0,
     is_tor: bool = False,
-) -> None:
+) -> str:
     print("\n---------- FINAL VERDICT ----------")
     if (
         vt_mal >= 5
         or abuse_score >= 80
-        or (vt_mal >= 5 and fox_found)
         or (abuse_score >= 50 and is_tor)
+        or fox_found >= 90
     ):
+        verdict = "MALICIOUS"
         print(f"VERDICT: MALICIOUS - BLOCK {ioc}")
         if is_tor and abuse_score >= 50 and vt_mal < 5:
             reason = "AbuseIPDB 50%+ on Tor hostname"
@@ -338,12 +457,9 @@ def show_verdict(
         elif vt_mal >= 5:
             reason = "High malicious score across multiple engines"
         else:
-            reason = "ThreatFox confirmed with VT detections"
+            reason = f"ThreatFox high confidence ({fox_found}%)"
         print(f"Reason: {reason}")
-        save_blocked(ioc, ioc_type, vt_mal, abuse_score)
-    elif fox_found >= 90:
-        print(f"VERDICT: MALICIOUS - BLOCK {ioc}")
-        print(f"Reason: ThreatFox high confidence ({fox_found}%)")
+        save_blocked(ioc, ioc_type, vt_mal, abuse_score, fox_found)
     elif (
         vt_mal >= 1
         or abuse_score >= 20
@@ -351,12 +467,15 @@ def show_verdict(
         or otx_pulses >= 10
         or shodan_vulns >= 1
     ):
+        verdict = "SUSPICIOUS"
         print(f"VERDICT: SUSPICIOUS - MONITOR {ioc}")
         print("Reason: Some engines flagged this indicator, but it is not confirmed as malware")
     else:
+        verdict = "CLEAN"
         print(f"VERDICT: CLEAN - SAFE {ioc}")
         print("Reason: No engine confirmed this indicator as malicious")
     print("-----------------------------------")
+    return verdict
 
 
 def main() -> None:
@@ -367,7 +486,11 @@ def main() -> None:
     print(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     while True:
-        raw_input = input("\nEnter IOC (IP/domain/hash/url) or 'q' to quit: ").strip()
+        try:
+            raw_input = input("\nEnter IOC (IP/domain/hash/url) or 'q' to quit: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nExiting.")
+            break
         if raw_input.lower() in ("q", "quit", "exit"):
             break
         if not raw_input:
@@ -375,14 +498,17 @@ def main() -> None:
 
         ioc = refang_ioc(raw_input)
         fox_ioc = ioc
-        m = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+):\d+", ioc)
-        if m:
-            ioc = m.group(1)
+        ip_part, port = split_ip_port(ioc)
+        if port is not None:
+            ioc = ip_part
             print(f"[*] IP:port detected, checking IP: {ioc}")
         ioc_type = detect_type(ioc)
         if ioc_type == "unknown":
             print(f"\n[!] Unrecognized IOC format: {ioc}")
             continue
+        if ioc_type == "domain":
+            ioc = ioc.rstrip(".")
+            fox_ioc = ioc
 
         print(f"\n[*] IOC: {ioc} | Type: {ioc_type}")
 
